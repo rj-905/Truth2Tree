@@ -214,6 +214,100 @@ export class BDDManager {
   }
 
   /**
+   * Returns a single satisfying variable assignment for `root` (or null if UNSAT).
+   * Only variables along the chosen path are constrained; others are don't-cares.
+   */
+  findSatisfyingAssignment(root) {
+    if (root === this.ZERO) return null;
+    const assignment = {};
+    let current = root;
+
+    while (current !== this.ONE && current !== this.ZERO) {
+      const node = this.nodes[current];
+      const name = this.varNames[node.varIdx];
+      if (node.high !== this.ZERO) {
+        assignment[name] = 1;
+        current = node.high;
+      } else {
+        assignment[name] = 0;
+        current = node.low;
+      }
+    }
+
+    return current === this.ONE ? assignment : null;
+  }
+
+  /**
+   * Evaluates a BDD root node against a variable assignment map (unlisted vars default to 0).
+   */
+  evaluate(root, assignment = {}) {
+    let current = root;
+    while (current !== this.ZERO && current !== this.ONE) {
+      const node = this.nodes[current];
+      const name = this.varNames[node.varIdx];
+      const val = assignment[name] ? 1 : 0;
+      current = val === 1 ? node.high : node.low;
+    }
+    return current === this.ONE ? 1 : 0;
+  }
+
+  /**
+   * O(1) canonical equivalence check between two roots in this BDDManager.
+   * When not equivalent, builds diff = rootA XOR rootB and extracts a counterexample.
+   */
+  checkEquivalence(rootA, rootB) {
+    if (rootA === rootB) {
+      return {
+        equivalent: true,
+        diffRoot: this.ZERO,
+        counterexample: null,
+        constrainedVars: [],
+        valueA: null,
+        valueB: null,
+      };
+    }
+
+    const diffRoot = this.xor(rootA, rootB);
+    const partial = this.findSatisfyingAssignment(diffRoot) || {};
+    const constrainedVars = Object.keys(partial);
+    const counterexample = {};
+    for (const name of this.varNames) {
+      counterexample[name] = Object.prototype.hasOwnProperty.call(partial, name)
+        ? partial[name]
+        : 0;
+    }
+
+    return {
+      equivalent: false,
+      diffRoot,
+      counterexample,
+      constrainedVars,
+      valueA: this.evaluate(rootA, counterexample),
+      valueB: this.evaluate(rootB, counterexample),
+    };
+  }
+
+  /**
+   * Returns structured literal cubes for SOP or POS export (used by exporters.js).
+   */
+  extractStructuredCubes(root, dcRoot = this.ZERO, isPOS = false) {
+    const target = isPOS ? this.not(root) : root;
+    const fUpper = this.or(target, dcRoot);
+    const cubes = this.extractISOPCubes(target, fUpper);
+    if (cubes.length === 0) return { constant: isPOS ? '1' : '0', cubes: [] };
+    if (cubes.some((c) => c.size === 0)) return { constant: isPOS ? '0' : '1', cubes: [] };
+
+    const structured = cubes.map((cube) => {
+      const entries = Array.from(cube.entries()).sort((a, b) => a[0] - b[0]);
+      return entries.map(([varIdx, val]) => ({
+        varName: this.varNames[varIdx],
+        negated: isPOS ? val === 1 : val === 0,
+      }));
+    });
+    return { constant: null, cubes: structured };
+  }
+
+  /**
    * Collects reachable nodes in topological order (root first) for display/SVG.
    */
   getReachableNodes(root) {
@@ -296,10 +390,7 @@ export function buildBDDFromTruthTable({ rows, headers, numInputs, outputColInde
   return { mgr, root: f, dcRoot: dc };
 }
 
-/**
- * Parses a Boolean formula (e.g. "A'B + C & !D", "(A | B) ^ C") into an ROBDD.
- */
-export function buildBDDFromFormula(formula) {
+function tokenizeFormula(formula) {
   const src = formula.trim();
   if (!src) throw new Error('Please enter a Boolean formula.');
 
@@ -311,7 +402,7 @@ export function buildBDDFromFormula(formula) {
       i++;
       continue;
     }
-    if ('()+|&*^!~\''.includes(ch) || ch === '·') {
+    if ("()+|&*^!~'".includes(ch) || ch === '·') {
       tokens.push({ type: ch === '·' ? '*' : ch, value: ch });
       i++;
       continue;
@@ -330,15 +421,105 @@ export function buildBDDFromFormula(formula) {
     }
     throw new Error(`Unexpected character "${ch}" in formula.`);
   }
+  return tokens;
+}
 
-  const mgr = new BDDManager([]);
+function collectFormulaVars(formula) {
+  const vars = [];
+  const seen = new Set();
+  for (const tok of tokenizeFormula(formula)) {
+    if (tok.type === 'IDENT' && !seen.has(tok.value)) {
+      seen.add(tok.value);
+      vars.push(tok.value);
+    }
+  }
+  return vars;
+}
+
+function parseTreeSpecLines(spec) {
+  const text = spec.trim();
+  if (!text) throw new Error('Please enter a decision tree / BDD specification.');
+
+  const lines = text
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l && !l.startsWith('#') && !l.startsWith('//'));
+
+  const isNodeList = lines.some((l) => /^[A-Za-z0-9_{}]+\s*:/.test(l));
+  return { lines, isNodeList };
+}
+
+function collectTreeVars(spec) {
+  const { lines, isNodeList } = parseTreeSpecLines(spec);
+  const vars = [];
+  const seen = new Set();
+  const addVar = (name) => {
+    if (name !== '0' && name !== '1' && !seen.has(name)) {
+      seen.add(name);
+      vars.push(name);
+    }
+  };
+
+  if (isNodeList) {
+    const labels = new Set();
+    const refs = [];
+    for (const line of lines) {
+      const colonIdx = line.indexOf(':');
+      if (colonIdx === -1) {
+        throw new Error(`Invalid tree line "${line}". Expected "label: Var ? high : low".`);
+      }
+      const label = line.slice(0, colonIdx).trim();
+      const body = line.slice(colonIdx + 1).trim();
+      labels.add(label);
+      if (body === '0' || body === '1') continue;
+      const match = body.match(/^([A-Za-z0-9_{}]+)\s*\?\s*([A-Za-z0-9_{}]+)\s*:\s*([A-Za-z0-9_{}]+)$/);
+      if (!match) {
+        throw new Error(
+          `Invalid node definition "${line}". Use "label: Var ? trueBranch : falseBranch".`
+        );
+      }
+      addVar(match[1]);
+      refs.push(match[2], match[3]);
+    }
+    for (const ref of refs) {
+      if (!labels.has(ref)) addVar(ref);
+    }
+    return vars;
+  }
+
+  const src = lines.join(' ');
+  let pos = 0;
+  while (pos < src.length) {
+    if (/[A-Za-z0-9_{}]/.test(src[pos])) {
+      let ident = '';
+      while (pos < src.length && /[A-Za-z0-9_{}]/.test(src[pos])) {
+        ident += src[pos++];
+      }
+      addVar(ident);
+    } else {
+      pos++;
+    }
+  }
+  return vars;
+}
+
+/**
+ * Compiles a Boolean formula into an existing BDDManager.
+ */
+export function compileFormulaInto(mgr, formula) {
+  const tokens = tokenizeFormula(formula);
   let pos = 0;
 
   const peek = () => tokens[pos];
   const consume = () => tokens[pos++];
 
   const canStartFactor = (tok) =>
-    tok && (tok.type === 'IDENT' || tok.type === 'CONST' || tok.type === '(' || tok.type === '!' || tok.type === '~');
+    tok &&
+    (tok.type === 'IDENT' ||
+      tok.type === 'CONST' ||
+      tok.type === '(' ||
+      tok.type === '!' ||
+      tok.type === '~');
 
   function parseOr() {
     let left = parseXor();
@@ -366,7 +547,6 @@ export function buildBDDFromFormula(formula) {
         consume();
         left = mgr.and(left, parseUnary());
       } else if (canStartFactor(peek())) {
-        // Implicit AND (e.g. AB or A(B+C))
         left = mgr.and(left, parseUnary());
       } else {
         break;
@@ -406,8 +586,6 @@ export function buildBDDFromFormula(formula) {
     }
     if (tok.type === 'IDENT') {
       consume();
-      // Split adjacent single-letter variables like AB only if no underscore
-      // Wait: treat single-token identifier as one variable; users can write A*B or A B for multi-char
       const idx = mgr.ensureVar(tok.value);
       return mgr.varNode(idx);
     }
@@ -418,32 +596,25 @@ export function buildBDDFromFormula(formula) {
   if (pos < tokens.length) {
     throw new Error(`Unexpected token "${tokens[pos].value}" near end of formula.`);
   }
+  return root;
+}
 
+/**
+ * Parses a Boolean formula (e.g. "A'B + C & !D", "(A | B) ^ C") into an ROBDD.
+ */
+export function buildBDDFromFormula(formula) {
+  const mgr = new BDDManager([]);
+  const root = compileFormulaInto(mgr, formula);
   return { mgr, root, dcRoot: mgr.ZERO };
 }
 
 /**
- * Parses a Decision Tree / BDD specification as input.
- * Supports:
- * 1) Node-list lines:
- *    root: A ? n1 : 0
- *    n1: B ? 1 : C
- * 2) Nested ternary expression:
- *    A ? (B ? 1 : C) : 0
+ * Compiles a Decision Tree / BDD spec into an existing BDDManager.
  */
-export function buildBDDFromTreeSpec(spec) {
-  const text = spec.trim();
-  if (!text) throw new Error('Please enter a decision tree / BDD specification.');
+export function compileTreeSpecInto(mgr, spec) {
+  const { lines, isNodeList } = parseTreeSpecLines(spec);
 
-  const lines = text
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter((l) => l && !l.startsWith('#') && !l.startsWith('//'));
-
-  const mgr = new BDDManager([]);
-
-  // Check if node-list format ("label: var ? high : low")
-  if (lines.some((l) => /^[A-Za-z0-9_{}]+\s*:/.test(l))) {
+  if (isNodeList) {
     const nodeDefs = new Map();
     let rootLabel = null;
 
@@ -490,7 +661,6 @@ export function buildBDDFromTreeSpec(spec) {
 
       const def = nodeDefs.get(ref);
       if (!def) {
-        // Treat undefined bare identifier as a variable leaf (e.g., "C")
         const vIdx = mgr.ensureVar(ref);
         return mgr.varNode(vIdx);
       }
@@ -509,8 +679,7 @@ export function buildBDDFromTreeSpec(spec) {
       return res;
     };
 
-    const root = compileRef(rootLabel);
-    return { mgr, root, dcRoot: mgr.ZERO };
+    return compileRef(rootLabel);
   }
 
   // Nested ternary expression: "A ? (B ? 1 : C) : 0"
@@ -563,5 +732,60 @@ export function buildBDDFromTreeSpec(spec) {
     throw new Error(`Unexpected trailing text "${src.slice(pos)}" in tree expression.`);
   }
 
+  return root;
+}
+
+/**
+ * Parses a Decision Tree / BDD specification as input.
+ * Supports:
+ * 1) Node-list lines:
+ *    root: A ? n1 : 0
+ *    n1: B ? 1 : C
+ * 2) Nested ternary expression:
+ *    A ? (B ? 1 : C) : 0
+ */
+export function buildBDDFromTreeSpec(spec) {
+  const mgr = new BDDManager([]);
+  const root = compileTreeSpecInto(mgr, spec);
   return { mgr, root, dcRoot: mgr.ZERO };
+}
+
+/**
+ * Compiles two Boolean specifications (formulas or decision trees) into a shared
+ * ROBDD manager and checks logical equivalence in O(1) after construction.
+ */
+export function compareBooleanSpecs({ specA, modeA = 'formula', specB, modeB = 'formula' }) {
+  const varsA = modeA === 'tree' ? collectTreeVars(specA) : collectFormulaVars(specA);
+  const varsB = modeB === 'tree' ? collectTreeVars(specB) : collectFormulaVars(specB);
+
+  const setA = new Set(varsA);
+  const setB = new Set(varsB);
+  const unionVars = Array.from(new Set([...varsA, ...varsB])).sort((a, b) =>
+    a.localeCompare(b, undefined, { numeric: true })
+  );
+
+  if (unionVars.length > MAX_BDD_VARS) {
+    throw new Error(
+      `Combined variable count (${unionVars.length}) exceeds the maximum limit of ${MAX_BDD_VARS}.`
+    );
+  }
+
+  const mgr = new BDDManager(unionVars);
+  const rootA =
+    modeA === 'tree' ? compileTreeSpecInto(mgr, specA) : compileFormulaInto(mgr, specA);
+  const rootB =
+    modeB === 'tree' ? compileTreeSpecInto(mgr, specB) : compileFormulaInto(mgr, specB);
+
+  const eq = mgr.checkEquivalence(rootA, rootB);
+  const varsOnlyInA = varsA.filter((v) => !setB.has(v));
+  const varsOnlyInB = varsB.filter((v) => !setA.has(v));
+
+  return {
+    ...eq,
+    mgr,
+    rootA,
+    rootB,
+    varsOnlyInA,
+    varsOnlyInB,
+  };
 }

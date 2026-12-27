@@ -16,7 +16,12 @@ const DEMO_TABLE = {
   ],
 };
 
-export default function ImageUploader({ apiKey, onTableExtracted, onOpenFormulaTree }) {
+export default function ImageUploader({
+  apiKey,
+  onTableExtracted,
+  onOpenFormulaTree,
+  onOpenEquivalence,
+}) {
   const [mode, setMode] = useState(apiKey ? 'gemini' : 'local');
   const [isDragging, setIsDragging] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
@@ -202,6 +207,16 @@ export default function ImageUploader({ apiKey, onTableExtracted, onOpenFormulaT
             onClick={onOpenFormulaTree}
           >
             Formula / Decision Tree (32 vars)
+          </button>
+        )}
+        {onOpenEquivalence && (
+          <button
+            type="button"
+            className="btn btn-secondary"
+            disabled={isProcessing}
+            onClick={onOpenEquivalence}
+          >
+            Equivalence Checker
           </button>
         )}
       </div>

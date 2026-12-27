@@ -5,6 +5,7 @@ import {
   buildBDDFromTreeSpec,
 } from '../logic/bdd';
 import BddViewer from './BddViewer';
+import CodeExportPanel from './CodeExportPanel';
 
 const PRESETS = [
   {
@@ -46,7 +47,17 @@ export default function FormulaTreeInput({ onBack, onLoadTruthTable }) {
 
       const sop = compiled.mgr.extractSOP(compiled.root, compiled.dcRoot);
       const pos = compiled.mgr.extractPOS(compiled.root, compiled.dcRoot);
-      setResult({ ...compiled, sop, pos });
+      const sopCubeData = compiled.mgr.extractStructuredCubes(
+        compiled.root,
+        compiled.dcRoot,
+        false
+      );
+      const posCubeData = compiled.mgr.extractStructuredCubes(
+        compiled.root,
+        compiled.dcRoot,
+        true
+      );
+      setResult({ ...compiled, sop, pos, sopCubeData, posCubeData });
     } catch (err) {
       setResult(null);
       setError(err.message);
@@ -188,6 +199,13 @@ export default function FormulaTreeInput({ onBack, onLoadTruthTable }) {
           </div>
 
           <BddViewer mgr={result.mgr} root={result.root} />
+
+          <CodeExportPanel
+            outputVar={outputVar || 'y'}
+            inputNames={result.mgr.varNames}
+            sopCubeData={result.sopCubeData}
+            posCubeData={result.posCubeData}
+          />
         </div>
       )}
     </div>

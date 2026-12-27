@@ -2,9 +2,13 @@ import React from 'react';
 import { processTruthTable } from '../logic/core';
 import { generateCanonicalSOP } from '../logic/sop_implementation';
 import { generateCanonicalPOS } from '../logic/pos_implementation';
-import { generateSimplifiedSOP, generateSimplifiedPOS } from '../logic/simplified';
+import { minimizeQuineMccluskeyWithTrace } from '../logic/simplified';
+import { cubesFromImplicants } from '../logic/exporters';
 import { buildBDDFromTruthTable } from '../logic/bdd';
 import BddViewer from './BddViewer';
+import KMapViewer from './KMapViewer';
+import SolverTrace from './SolverTrace';
+import CodeExportPanel from './CodeExportPanel';
 
 // Parse _text or _{text} and render it as a true subscript
 const renderExpression = (expr, prefix = '') => {
@@ -28,7 +32,7 @@ const renderExpression = (expr, prefix = '') => {
   return nodes;
 };
 
-export default function ExpressionResult({ tableData }) {
+export default function ExpressionResult({ tableData, onTableDataChange }) {
   if (!tableData || tableData.rows.length === 0) return null;
 
   const totalCols = tableData.rows[0].length;
@@ -52,20 +56,33 @@ export default function ExpressionResult({ tableData }) {
           outputColIndex: outColIdx,
         });
 
+        const inputNames = headers.slice(0, numInputs);
         const sopCanonical = generateCanonicalSOP({ headers, minterms, maxInputs: numInputs });
         const posCanonical = generateCanonicalPOS({ headers, maxterms, maxInputs: numInputs });
-        const sopSimplified = generateSimplifiedSOP({
+
+        const sopResult = minimizeQuineMccluskeyWithTrace({
           headers,
-          minterms,
+          terms: minterms,
           dontCares,
           maxInputs: numInputs,
+          isPOS: false,
         });
-        const posSimplified = generateSimplifiedPOS({
+        const posResult = minimizeQuineMccluskeyWithTrace({
           headers,
-          maxterms,
+          terms: maxterms,
           dontCares,
           maxInputs: numInputs,
+          isPOS: true,
         });
+
+        const sopCubeData =
+          sopResult.trace.constantResult !== null
+            ? { constant: sopResult.trace.constantResult, cubes: [] }
+            : cubesFromImplicants(sopResult.selectedImplicants, inputNames, false);
+        const posCubeData =
+          posResult.trace.constantResult !== null
+            ? { constant: posResult.trace.constantResult, cubes: [] }
+            : cubesFromImplicants(posResult.selectedImplicants, inputNames, true);
 
         const outputVar = headers[outColIdx] || 'y';
         const { mgr: bddMgr, root: bddRoot } = buildBDDFromTruthTable({
@@ -95,7 +112,7 @@ export default function ExpressionResult({ tableData }) {
               <h3>Simplified AND-OR (Quine-McCluskey)</h3>
               <div className="expression-value">
                 {renderExpression(outputVar, `out-sop-sim-${outColIdx}`)} ={' '}
-                {renderExpression(sopSimplified, `sop-sim-${outColIdx}`) || '0'}
+                {renderExpression(sopResult.expression, `sop-sim-${outColIdx}`) || '0'}
               </div>
             </div>
 
@@ -111,9 +128,29 @@ export default function ExpressionResult({ tableData }) {
               <h3>Simplified OR-AND (Quine-McCluskey)</h3>
               <div className="expression-value">
                 {renderExpression(outputVar, `out-pos-sim-${outColIdx}`)} ={' '}
-                {renderExpression(posSimplified, `pos-sim-${outColIdx}`) || '1'}
+                {renderExpression(posResult.expression, `pos-sim-${outColIdx}`) || '1'}
               </div>
             </div>
+
+            <KMapViewer
+              tableData={tableData}
+              numInputs={numInputs}
+              outputColIndex={outColIdx}
+              sopImplicants={sopResult.selectedImplicants}
+              sopLabels={sopResult.selectedTermStrings}
+              posImplicants={posResult.selectedImplicants}
+              posLabels={posResult.selectedTermStrings}
+              onTableDataChange={onTableDataChange}
+            />
+
+            <SolverTrace sopTrace={sopResult.trace} posTrace={posResult.trace} />
+
+            <CodeExportPanel
+              outputVar={outputVar}
+              inputNames={inputNames}
+              sopCubeData={sopCubeData}
+              posCubeData={posCubeData}
+            />
 
             <BddViewer mgr={bddMgr} root={bddRoot} />
           </div>

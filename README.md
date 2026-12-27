@@ -20,6 +20,15 @@ A 100% client-side JavaScript/React application that extracts truth tables from 
   - Accepts **Boolean Formulas** (`!`, `'`, `~`, `&`, `*`, `·`, `^`, `|`, `+`, parentheses) and **Decision Trees / BDDs** (node-list or nested ternary syntax).
   - Computes irredundant SOP/POS via **Minato-Morreale ISOP** without $2^n$ truth-table expansion.
   - Renders an interactive **SVG Decision Diagram** and exportable BDD node-list text.
+- **Equivalence Checker (O(1) ROBDD Comparison):**
+  - Compare any two formulas or decision trees over up to 32 combined variables.
+  - Displays a concrete **counterexample assignment** and the **difference ROBDD (`A XOR B`)** when circuits disagree, plus variable-mismatch warnings.
+- **Interactive Karnaugh Map (2–4 Variables):**
+  - Gray-code K-Map with color-coded prime implicant loops (including toroidal wrap-around edges) synced live with the truth table (`0 → 1 → X`).
+- **Step-by-Step Solver Trace:**
+  - Expandable educational breakdown showing Quine-McCluskey popcount grouping rounds, Prime Implicant Coverage Chart, Essential Prime Implicants, and Petrick's Method reduction.
+- **Code & Hardware Export:**
+  - Export minimized SOP/POS to **Verilog**, **VHDL**, **C/JS** (logical or bitwise), or a **Gate-Level IEEE/ANSI SVG Schematic** (with copy and download buttons).
 
 ---
 
@@ -65,18 +74,25 @@ src/
 │   ├── core.js                  # Variable naming, bit-to-index conversion, truth table processing
 │   ├── sop_implementation.js    # Canonical Sum of Products (AND-OR)
 │   ├── pos_implementation.js    # Canonical Product of Sums (OR-AND)
-│   ├── simplified.js            # Exact Quine-McCluskey + Petrick's Method
-│   ├── bdd.js                   # ROBDD manager (up to 32 vars), ISOP/IPOS, formula & tree parsers
+│   ├── simplified.js            # Exact Quine-McCluskey + Petrick's Method (with trace)
+│   ├── bdd.js                   # ROBDD manager (up to 32 vars), equivalence checker, ISOP/IPOS
+│   ├── kmap.js                  # Gray-code K-Map layout & wrap-around loop decomposition
+│   ├── exporters.js             # Verilog, VHDL, C/JS & structured cube exporters
 │   ├── logic.test.js            # Core & multi-output tests
-│   └── __tests__/               # Unit tests for core, canonical, simplified, and BDD engines
+│   └── __tests__/               # Unit tests for core, canonical, simplified, BDD, equiv, K-Map, trace, export
 ├── services/
-│   ├── localOcrExtractor.js     # Offline OpenCV.js + Tesseract.js extractor
+│   ├── localOcrExtractor.js     # Offline OpenCV.js + Tesseract.js extractor (lazy-loaded)
 │   └── geminiExtractor.js       # Optional Gemini Vision API extractor
 └── components/
     ├── ImageUploader.jsx        # Drag-and-drop image upload & mode selector
     ├── TruthTableViewer.jsx     # Interactive truth table editor
-    ├── ExpressionResult.jsx     # Canonical/simplified SOP/POS & BDD results
+    ├── ExpressionResult.jsx     # Canonical/simplified SOP/POS, K-Map, trace, export & BDD results
     ├── FormulaTreeInput.jsx     # Boolean formula & decision tree (32-var) input view
+    ├── EquivalenceChecker.jsx   # O(1) ROBDD equivalence checker & counterexample UI
+    ├── KMapViewer.jsx           # Interactive 2-4 variable Karnaugh Map visualizer
+    ├── SolverTrace.jsx          # Expandable step-by-step Q-M & Petrick trace panel
+    ├── CodeExportPanel.jsx      # Verilog, VHDL, C/JS & schematic export panel
+    ├── GateSchematicViewer.jsx  # Two-level IEEE/ANSI gate-level SVG schematic renderer
     └── BddViewer.jsx            # SVG ROBDD visualizer & text exporter
 ```
 

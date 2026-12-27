@@ -15,14 +15,43 @@ function countLiterals(pi) {
   return count;
 }
 
+function countOnes(pattern) {
+  let count = 0;
+  for (let i = 0; i < pattern.length; i++) {
+    if (pattern[i] === '1') count++;
+  }
+  return count;
+}
+
+function formatImplicant(pi, inputNames, isPOS) {
+  const parts = [];
+  for (let i = 0; i < pi.length; i++) {
+    if (pi[i] === '-') continue;
+    const varName = inputNames[i];
+    if (isPOS) {
+      parts.push(pi[i] === '0' ? varName : `${varName}'`);
+    } else {
+      parts.push(pi[i] === '1' ? varName : `${varName}'`);
+    }
+  }
+  if (isPOS) {
+    return `(${parts.join('+')})`;
+  }
+  return formatProductLiterals(parts, inputNames);
+}
+
 /**
  * Finds an exact minimum cover for remaining terms using Petrick's method,
  * with a greedy fallback if the product-of-sums expansion grows too large.
  */
-function findMinimumCover(remainingTerms, candidatePIs) {
-  if (remainingTerms.length === 0) return [];
+function findMinimumCoverWithTrace(remainingTerms, candidatePIs) {
+  if (remainingTerms.length === 0) {
+    return {
+      chosen: [],
+      petrick: null,
+    };
+  }
 
-  // Build POS clauses: each term needs at least one covering PI index
   const clauses = remainingTerms.map((term) => {
     const indices = [];
     for (let idx = 0; idx < candidatePIs.length; idx++) {
@@ -34,11 +63,19 @@ function findMinimumCover(remainingTerms, candidatePIs) {
   });
 
   if (clauses.some((c) => c.length === 0)) {
-    return greedyCover(remainingTerms, candidatePIs);
+    const chosen = greedyCover(remainingTerms, candidatePIs);
+    return {
+      chosen,
+      petrick: {
+        usedFallback: true,
+        clauses,
+        minimalSolutions: [chosen],
+      },
+    };
   }
 
-  // Represent each product term as a sorted array of PI indices (or Set)
   let sop = clauses[0].map((idx) => [idx]);
+  let usedFallback = false;
 
   for (let c = 1; c < clauses.length; c++) {
     const nextSop = [];
@@ -52,16 +89,26 @@ function findMinimumCover(remainingTerms, candidatePIs) {
       }
     }
 
-    // Deduplicate and absorb (X + XY = X)
     sop = absorbProducts(nextSop);
 
-    // Guard against combinatorial explosion on very large cyclic tables
     if (sop.length > 1500) {
-      return greedyCover(remainingTerms, candidatePIs);
+      usedFallback = true;
+      break;
     }
   }
 
-  // Pick the product with fewest PIs, tie-breaking by fewest total literals
+  if (usedFallback) {
+    const chosen = greedyCover(remainingTerms, candidatePIs);
+    return {
+      chosen,
+      petrick: {
+        usedFallback: true,
+        clauses,
+        minimalSolutions: [chosen],
+      },
+    };
+  }
+
   let bestProd = sop[0];
   let bestLiterals = totalLiterals(bestProd, candidatePIs);
 
@@ -77,11 +124,23 @@ function findMinimumCover(remainingTerms, candidatePIs) {
     }
   }
 
-  return bestProd.map((idx) => candidatePIs[idx]);
+  const chosen = bestProd.map((idx) => candidatePIs[idx]);
+  const minimalSolutions = sop
+    .filter((p) => p.length === bestProd.length)
+    .slice(0, 5)
+    .map((p) => p.map((idx) => candidatePIs[idx]));
+
+  return {
+    chosen,
+    petrick: {
+      usedFallback: false,
+      clauses,
+      minimalSolutions,
+    },
+  };
 }
 
 function absorbProducts(products) {
-  // Sort by length ascending so smaller sets can absorb larger supersets
   products.sort((a, b) => a.length - b.length);
   const kept = [];
   const seen = new Set();
@@ -160,112 +219,257 @@ function greedyCover(remainingTerms, candidatePIs) {
 }
 
 /**
- * Exact Quine-McCluskey minimizer (Essential Prime Implicants + Petrick's Method).
- * @param {Object} options
- * @param {Array<string>} options.headers
- * @param {Array<number>} options.terms - minterms (for SOP) or maxterms (for POS)
- * @param {Array<number>} [options.dontCares]
- * @param {number} options.maxInputs
- * @param {boolean} [options.isPOS]
+ * Exact Quine-McCluskey minimizer returning both the minimized expression,
+ * selected cube patterns, and a full step-by-step educational trace.
  */
-export function minimizeQuineMccluskey({ headers, terms, dontCares = [], maxInputs, isPOS = false }) {
-  if (!terms || terms.length === 0) return isPOS ? '1' : '0';
-
-  const allCombos = Math.pow(2, maxInputs);
-  const uniqueTerms = Array.from(new Set(terms));
-  const uniqueAll = Array.from(new Set([...uniqueTerms, ...dontCares]));
-
-  if (uniqueAll.length >= allCombos) {
-    return isPOS ? '0' : '1';
-  }
-
+export function minimizeQuineMccluskeyWithTrace({
+  headers,
+  terms,
+  dontCares = [],
+  maxInputs,
+  isPOS = false,
+}) {
   const inputNames = headers.slice(0, maxInputs);
+  const uniqueTerms = Array.from(new Set(terms || [])).sort((a, b) => a - b);
+  const uniqueDCs = Array.from(new Set(dontCares || [])).sort((a, b) => a - b);
+  const uniqueAll = Array.from(new Set([...uniqueTerms, ...uniqueDCs])).sort((a, b) => a - b);
 
-  // 1. Find all Prime Implicants
-  let implicants = uniqueAll.map((m) => m.toString(2).padStart(maxInputs, '0'));
-  const primeImplicants = new Set();
-
-  while (implicants.length > 0) {
-    const nextImplicants = new Set();
-    const merged = new Set();
-
-    for (let i = 0; i < implicants.length; i++) {
-      for (let j = i + 1; j < implicants.length; j++) {
-        let diffCount = 0;
-        let diffIndex = -1;
-
-        for (let k = 0; k < maxInputs; k++) {
-          if (implicants[i][k] !== implicants[j][k]) {
-            diffCount++;
-            diffIndex = k;
-            if (diffCount > 1) break;
-          }
-        }
-
-        if (diffCount === 1) {
-          const mergedStr =
-            implicants[i].substring(0, diffIndex) + '-' + implicants[i].substring(diffIndex + 1);
-          nextImplicants.add(mergedStr);
-          merged.add(i);
-          merged.add(j);
-        }
-      }
-    }
-
-    for (let i = 0; i < implicants.length; i++) {
-      if (!merged.has(i)) {
-        primeImplicants.add(implicants[i]);
-      }
-    }
-
-    implicants = Array.from(nextImplicants);
-  }
-
-  // 2. Extract Essential Prime Implicants
-  const piArray = Array.from(primeImplicants);
-  const remainingTerms = new Set(uniqueTerms.map((t) => t.toString(2).padStart(maxInputs, '0')));
-  const finalImplicants = [];
-
-  for (const term of Array.from(remainingTerms)) {
-    const coveringPIs = piArray.filter((pi) => covers(pi, term));
-    if (coveringPIs.length === 1 && !finalImplicants.includes(coveringPIs[0])) {
-      finalImplicants.push(coveringPIs[0]);
-    }
-  }
-
-  for (const epi of finalImplicants) {
-    for (const t of Array.from(remainingTerms)) {
-      if (covers(epi, t)) remainingTerms.delete(t);
-    }
-  }
-
-  // 3. Exact minimum cover for remaining terms
-  if (remainingTerms.size > 0) {
-    const remainingPIs = piArray.filter((pi) => !finalImplicants.includes(pi));
-    const extraPIs = findMinimumCover(Array.from(remainingTerms), remainingPIs);
-    finalImplicants.push(...extraPIs);
-  }
-
-  // 4. Format Prime Implicants into SOP or POS expression
-  const strTerms = finalImplicants.map((pi) => {
-    const parts = [];
-    for (let i = 0; i < pi.length; i++) {
-      if (pi[i] === '-') continue;
-      const varName = inputNames[i];
-      if (isPOS) {
-        parts.push(pi[i] === '0' ? varName : `${varName}'`);
-      } else {
-        parts.push(pi[i] === '1' ? varName : `${varName}'`);
-      }
-    }
-
-    if (isPOS) {
-      return `(${parts.join('+')})`;
-    }
-    return formatProductLiterals(parts, inputNames);
+  const emptyTrace = (constantValue) => ({
+    expression: constantValue,
+    selectedImplicants: [],
+    selectedTermStrings: [],
+    trace: {
+      isPOS,
+      maxInputs,
+      inputNames,
+      constantResult: constantValue,
+      initialTerms: uniqueTerms.map((d) => ({
+        decimal: d,
+        binary: d.toString(2).padStart(maxInputs, '0'),
+      })),
+      dontCares: uniqueDCs.map((d) => ({
+        decimal: d,
+        binary: d.toString(2).padStart(maxInputs, '0'),
+      })),
+      rounds: [],
+      primeImplicants: [],
+      chart: { columns: [], rows: [] },
+      essentialPIs: [],
+      remainingTerms: [],
+      petrick: null,
+    },
   });
 
-  return isPOS ? strTerms.join('') : strTerms.join(' + ');
+  if (uniqueTerms.length === 0) {
+    return emptyTrace(isPOS ? '1' : '0');
+  }
+
+  const allCombos = Math.pow(2, maxInputs);
+  if (uniqueAll.length >= allCombos) {
+    return emptyTrace(isPOS ? '0' : '1');
+  }
+
+  // 1. Iterative popcount-bucketed combining rounds
+  let currentMap = new Map();
+  for (const d of uniqueAll) {
+    const bin = d.toString(2).padStart(maxInputs, '0');
+    currentMap.set(bin, new Set([d]));
+  }
+
+  const piSourceMap = new Map();
+  const rounds = [];
+  let roundIndex = 0;
+
+  while (currentMap.size > 0) {
+    const buckets = new Map();
+    for (const [pattern, sources] of currentMap.entries()) {
+      const ones = countOnes(pattern);
+      if (!buckets.has(ones)) buckets.set(ones, []);
+      buckets.get(ones).push({ pattern, sources, merged: false });
+    }
+
+    const sortedKeys = Array.from(buckets.keys()).sort((a, b) => a - b);
+    const nextMap = new Map();
+    const merges = [];
+
+    for (let b = 0; b < sortedKeys.length - 1; b++) {
+      const k1 = sortedKeys[b];
+      const k2 = sortedKeys[b + 1];
+      if (k2 !== k1 + 1) continue;
+
+      const groupA = buckets.get(k1);
+      const groupB = buckets.get(k2);
+
+      for (const itemA of groupA) {
+        for (const itemB of groupB) {
+          let diffCount = 0;
+          let diffIndex = -1;
+
+          for (let k = 0; k < maxInputs; k++) {
+            if (itemA.pattern[k] !== itemB.pattern[k]) {
+              diffCount++;
+              diffIndex = k;
+              if (diffCount > 1) break;
+            }
+          }
+
+          if (diffCount === 1) {
+            const mergedPattern =
+              itemA.pattern.substring(0, diffIndex) + '-' + itemA.pattern.substring(diffIndex + 1);
+            itemA.merged = true;
+            itemB.merged = true;
+            merges.push({
+              fromA: itemA.pattern,
+              fromB: itemB.pattern,
+              result: mergedPattern,
+            });
+
+            if (!nextMap.has(mergedPattern)) {
+              nextMap.set(mergedPattern, new Set());
+            }
+            const dest = nextMap.get(mergedPattern);
+            for (const s of itemA.sources) dest.add(s);
+            for (const s of itemB.sources) dest.add(s);
+          }
+        }
+      }
+    }
+
+    const roundGroups = sortedKeys.map((onesCount) => ({
+      onesCount,
+      items: buckets.get(onesCount).map((item) => {
+        if (!item.merged) {
+          piSourceMap.set(item.pattern, Array.from(item.sources).sort((a, b) => a - b));
+        }
+        return {
+          pattern: item.pattern,
+          sources: Array.from(item.sources).sort((a, b) => a - b),
+          merged: item.merged,
+        };
+      }),
+    }));
+
+    rounds.push({ roundIndex, groups: roundGroups, merges });
+    currentMap = nextMap;
+    roundIndex++;
+  }
+
+  // 2. Build Prime Implicant Coverage Matrix (required terms only, no don't-cares)
+  const piArray = Array.from(piSourceMap.keys());
+  const requiredTermEntries = uniqueTerms.map((d) => ({
+    decimal: d,
+    binary: d.toString(2).padStart(maxInputs, '0'),
+  }));
+
+  const essentialSet = new Set();
+  const essentialPIs = [];
+
+  for (const termEntry of requiredTermEntries) {
+    const coveringPIs = piArray.filter((pi) => covers(pi, termEntry.binary));
+    if (coveringPIs.length === 1) {
+      const pi = coveringPIs[0];
+      if (!essentialSet.has(pi)) {
+        essentialSet.add(pi);
+        essentialPIs.push({
+          pattern: pi,
+          label: formatImplicant(pi, inputNames, isPOS),
+          soleTerm: termEntry.decimal,
+        });
+      }
+    }
+  }
+
+  const finalImplicants = Array.from(essentialSet);
+  const remainingTermEntries = requiredTermEntries.filter(
+    (entry) => !finalImplicants.some((epi) => covers(epi, entry.binary))
+  );
+
+  // 3. Exact minimum cover for remaining terms via Petrick's Method
+  let petrickTrace = null;
+  if (remainingTermEntries.length > 0) {
+    const remainingPIs = piArray.filter((pi) => !essentialSet.has(pi));
+    const { chosen, petrick } = findMinimumCoverWithTrace(
+      remainingTermEntries.map((t) => t.binary),
+      remainingPIs
+    );
+    finalImplicants.push(...chosen);
+
+    if (petrick) {
+      const labels = remainingPIs.map((pi) => formatImplicant(pi, inputNames, isPOS));
+      petrickTrace = {
+        usedFallback: petrick.usedFallback,
+        remainingPIs: remainingPIs.map((pi, idx) => ({
+          id: `P${idx}`,
+          pattern: pi,
+          label: labels[idx],
+        })),
+        clauses: petrick.clauses.map((indices, idx) => ({
+          term: remainingTermEntries[idx].decimal,
+          piIds: indices.map((i) => `P${i}`),
+        })),
+        minimalSolutions: petrick.minimalSolutions.map((sol) =>
+          sol.map((pi) => ({
+            pattern: pi,
+            label: formatImplicant(pi, inputNames, isPOS),
+          }))
+        ),
+      };
+    }
+  }
+
+  const selectedSet = new Set(finalImplicants);
+  const selectedTermStrings = finalImplicants.map((pi) => formatImplicant(pi, inputNames, isPOS));
+  const expression = isPOS ? selectedTermStrings.join('') : selectedTermStrings.join(' + ');
+
+  const primeImplicants = piArray.map((pi) => ({
+    pattern: pi,
+    label: formatImplicant(pi, inputNames, isPOS),
+    sources: piSourceMap.get(pi) || [],
+    isEssential: essentialSet.has(pi),
+    isSelected: selectedSet.has(pi),
+  }));
+
+  const chart = {
+    columns: requiredTermEntries,
+    rows: primeImplicants.map((pi) => ({
+      pattern: pi.pattern,
+      label: pi.label,
+      isEssential: pi.isEssential,
+      isSelected: pi.isSelected,
+      covers: requiredTermEntries.map((col) => covers(pi.pattern, col.binary)),
+    })),
+  };
+
+  return {
+    expression,
+    selectedImplicants: finalImplicants,
+    selectedTermStrings,
+    trace: {
+      isPOS,
+      maxInputs,
+      inputNames,
+      constantResult: null,
+      initialTerms: requiredTermEntries,
+      dontCares: uniqueDCs.map((d) => ({
+        decimal: d,
+        binary: d.toString(2).padStart(maxInputs, '0'),
+      })),
+      rounds,
+      primeImplicants,
+      chart,
+      essentialPIs,
+      remainingTerms: remainingTermEntries,
+      petrick: petrickTrace,
+    },
+  };
+}
+
+/**
+ * Exact Quine-McCluskey minimizer (Essential Prime Implicants + Petrick's Method).
+ */
+export function minimizeQuineMccluskey({ headers, terms, dontCares = [], maxInputs, isPOS = false }) {
+  return minimizeQuineMccluskeyWithTrace({ headers, terms, dontCares, maxInputs, isPOS })
+    .expression;
 }
 
 export function generateSimplifiedSOP({ headers, minterms, dontCares = [], maxInputs }) {
