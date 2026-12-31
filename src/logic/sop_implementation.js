@@ -1,4 +1,4 @@
-import { formatProductLiterals } from './core';
+import { formatProductLiterals } from './core.js';
 
 /**
  * Generates the canonical Sum of Products (AND-OR) expression

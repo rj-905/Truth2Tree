@@ -1,4 +1,4 @@
-import { formatProductLiterals } from './core';
+import { formatProductLiterals } from './core.js';
 
 export const MAX_BDD_VARS = 32;
 

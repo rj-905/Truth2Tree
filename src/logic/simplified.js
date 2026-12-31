@@ -1,4 +1,4 @@
-import { formatProductLiterals } from './core';
+import { formatProductLiterals } from './core.js';
 
 function covers(pi, term) {
   for (let i = 0; i < pi.length; i++) {
